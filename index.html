@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>E2EE Messenger Test (Text, Audio, Video)</title>
+    <!-- PeerJS लाइब्रेरी - जो बिना सर्वर के WebRTC कनेक्शन कराएगी -->
+    <script src="https://unpkg.com"></script>
+    <style>
+        body { font-family: Arial, sans-serif; background: #f0f2f5; margin: 0; padding: 20px; display: flex; flex-direction: column; align-items: center; }
+        .container { background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); width: 100%; max-width: 500px; }
+        h2 { text-align: center; color: #0078ff; margin-top: 0; }
+        .section { margin-bottom: 15px; padding: 10px; border: 1px solid #ddd; border-radius: 5px; }
+        input, button { width: 100%; padding: 10px; margin: 5px 0; border-radius: 5px; border: 1px solid #ccc; box-sizing: border-box; }
+        button { background: #0078ff; color: white; border: none; cursor: pointer; font-weight: bold; }
+        button:hover { background: #0056b3; }
+        .btn-call { background: #28a745; }
+        .btn-call:hover { background: #218838; }
+        .btn-hangup { background: #dc3545; }
+        .btn-hangup:hover { background: #c82333; }
+        #chat-box { height: 150px; border: 1px solid #ddd; overflow-y: scroll; padding: 10px; margin-bottom: 10px; background: #fafafa; }
+        .video-container { display: flex; justify-content: space-between; margin-top: 10px; background: #000; padding: 5px; border-radius: 5px; }
+        video { width: 48%; height: 150px; background: #222; border-radius: 5px; object-fit: cover; }
+        .status { font-weight: bold; color: green; text-align: center; margin-bottom: 10px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>E2EE Messenger Test</h2>
+    <div id="status" class="status">Status: Disconnected</div>
+
+    <!-- स्टेप 1: अपना यूजरनेम सेट करें -->
+    <div class="section">
+        <label><b>1. अपना यूजरनेम बनाएं:</b></label>
+        <input type="text" id="my-username" placeholder="उदा: rohit">
+        <button onclick="initPeer()">Connect to Server</button>
+    </div>
+
+    <!-- स्टेप 2: दूसरे यूजर से जुड़ें -->
+    <div class="section">
+        <label><b>2. जिससे जुड़ना है उसका यूजरनेम:</b></label>
+        <input type="text" id="target-username" placeholder="उदा: amit">
+    </div>
+
+    <!-- टेक्स्ट चैट सेक्शन -->
+    <div class="section">
+        <label><b>3. टेक्स्ट चैट:</b></label>
+        <div id="chat-box"></div>
+        <input type="text" id="msg-input" placeholder="मैसेज टाइप करें...">
+        <button onclick="sendMessage()">Send Message</button>
+    </div>
+
+    <!-- ऑडियो/वीडियो कॉल सेक्शन -->
+    <div class="section">
+        <label><b>4. ऑडियो/वीडियो कॉलिंग:</b></label>
+        <button class="btn-call" onclick="startCall(false)">🎙️ Audio Call</button>
+        <button class="btn-call" style="background:#17a2b8;" onclick="startCall(true)">📹 Video Call</button>
+        <button class="btn-hangup" onclick="hangUp()">❌ End Call</button>
+        
+        <div class="video-container">
+            <video id="local-video" autoplay muted playsinline></video>
+            <video id="remote-video" autoplay playsinline></video>
+        </div>
+    </div>
+</div>
+
+<script>
+    let peer = null;
+    let conn = null; // टेक्स्ट कनेक्शन के लिए
+    let currentCall = null; // कॉल कनेक्शन के लिए
+    let localStream = null;
+
+    // 1. सर्वर से कनेक्ट होना और यूजरनेम रजिस्टर करना
+    function initPeer() {
+        const username = document.getElementById('my-username').value.trim();
+        if (!username) return alert("कृपया अपना यूजरनेम डालें!");
+
+        // PeerJS क्लाउड सर्वर का उपयोग (यह टेस्टिंग के लिए फ्री है)
+        peer = new Peer(username);
+
+        peer.on('open', (id) => {
+            document.getElementById('status').innerText = "Status: Connected as " + id;
+        });
+
+        peer.on('error', (err) => {
+            alert("त्रुटि (Error): " + err.type + " - यूजरनेम पहले से लिया हो सकता है।");
+        });
+
+        // इनकमिंग टेक्स्ट मैसेज संभालना
+        peer.on('connection', (incomingConn) => {
+            conn = incomingConn;
+            setupTextConnection();
+        });
+
+        // इनकमिंग ऑडियो/वीडियो कॉल संभालना
+        peer.on('call', (incomingCall) => {
+            const accept = confirm(`Incoming call from ${incomingCall.peer}. क्या आप कॉल उठाना चाहते हैं?`);
+            if (accept) {
+                navigator.mediaDevices.getUserMedia({ video: true, audio: true })
+                .then((stream) => {
+                    localStream = stream;
+                    document.getElementById('local-video').srcObject = stream;
+                    incomingCall.answer(stream); // कॉल का जवाब अपनी स्ट्रीम के साथ देना
+                    currentCall = incomingCall;
+                    setupCallConnection();
+                }).catch(err => alert("कैमरा/माइक एक्सेस नहीं मिला: " + err));
+            } else {
+                incomingCall.close();
+            }
+        });
+    }
+
+    // 2. टेक्स्ट मैसेज भेजने की प्रक्रिया
+    function sendMessage() {
+        const target = document.getElementById('target-username').value.trim();
+        const msg = document.getElementById('msg-input').value.trim();
+        if (!target || !msg) return alert("टारगेट यूजरनेम और मैसेज दोनों जरूरी हैं!");
+
+        // यदि पहले से कनेक्शन नहीं है, तो नया कनेक्शन बनाएं
+        if (!conn || conn.peer !== target) {
+            conn = peer.connect(target);
+            conn.on('open', () => {
+                setupTextConnection();
+                sendAndAppend();
+            });
+        } else {
+            sendAndAppend();
+        }
+
+        function sendAndAppend() {
+            conn.send(msg);
+            appendMessage("Me", msg);
+            document.getElementById('msg-input').value = "";
+        }
+    }
+
+    function setupTextConnection() {
+        conn.on('data', (data) => {
+            appendMessage(conn.peer, data);
+        });
+    }
+
+    function appendMessage(sender, message) {
+        const chatBox = document.getElementById('chat-box');
+        chatBox.innerHTML += `<div><b>${sender}:</b> ${message}</div>`;
+        chatBox.scrollTop = chatBox.scrollHeight;
+    }
+
+    // 3. ऑडियो/वीडियो कॉल शुरू करना
+    function startCall(withVideo) {
+        const target = document.getElementById('target-username').value.trim();
+        if (!target) return alert("कृपया सामने वाले का यूजरनेम डालें!");
+
+        navigator.mediaDevices.getUserMedia({ video: withVideo, audio: true })
+        .then((stream) => {
+            localStream = stream;
+            document.getElementById('local-video').srcObject = stream;
+            
+            // सामने वाले को कॉल करना
+            const call = peer.call(target, stream);
+            currentCall = call;
+            setupCallConnection();
+        }).catch(err => alert("कैमरा/माइक शुरू करने में विफल: " + err));
+    }
+
+    function setupCallConnection() {
+        currentCall.on('stream', (remoteStream) => {
+            document.getElementById('remote-video').srcObject = remoteStream;
+        });
+        currentCall.on('close', () => {
+            stopMedia();
+        });
+    }
+
+    // 4. कॉल काटना (Hang Up)
+    function hangUp() {
+        if (currentCall) currentCall.close();
+        stopMedia();
+    }
+
+    function stopMedia() {
+        if (localStream) {
+            localStream.getTracks().forEach(track => track.stop());
+        }
+        document.getElementById('local-video').srcObject = null;
+        document.getElementById('remote-video').srcObject = null;
+    }
+</script>
+
+</body>
+</html>
